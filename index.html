@@ -1,0 +1,250 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Binance Early Pump Radar</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#080d18;color:#e8edf7;font-family:Arial,sans-serif}
+header{padding:20px;background:#111a2b;border-bottom:1px solid #26344c}
+h1{font-size:23px;margin:0 0 8px;color:#f0b90b}
+.sub{font-size:12px;color:#aab6ca}
+main{padding:14px;max-width:1200px;margin:auto}
+.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:9px;margin:14px 0}
+.stat{background:#111a2b;border:1px solid #26344c;border-radius:10px;padding:13px}
+.stat b{display:block;font-size:22px;margin-top:7px}
+.stat span{font-size:11px;color:#9baac0}
+.controls{display:flex;gap:8px;flex-wrap:wrap;margin:14px 0}
+button,input,select{background:#172238;color:white;border:1px solid #344661;border-radius:7px;padding:11px}
+button{background:#f0b90b;color:#111;font-weight:bold;border:0}
+input{flex:1;min-width:130px}
+.status{font-size:12px;color:#aab6ca;margin:10px 0}
+.tablewrap{overflow-x:auto;background:#111a2b;border:1px solid #26344c;border-radius:10px}
+table{border-collapse:collapse;width:100%;min-width:850px;font-size:12px}
+th,td{padding:12px 10px;text-align:left;border-bottom:1px solid #26344c;white-space:nowrap}
+th{color:#9baac0;background:#172238}
+.green{color:#30d68a}.red{color:#ff647c}.yellow{color:#f0b90b}
+.signal{font-weight:bold}
+.early{color:#30d68a}.watch{color:#f0b90b}.avoid{color:#ff647c}
+.note{font-size:12px;color:#9baac0;line-height:1.6;margin-top:16px}
+a{color:#f0b90b}
+</style>
+</head>
+<body>
+<header>
+<h1>⚡ BINANCE EARLY PUMP RADAR</h1>
+<div class="sub">Binance Spot USDT Market Scanner · Scanner only · No trading</div>
+</header>
+
+<main>
+<div class="stats">
+<div class="stat"><span>USDT PAIRS FOUND</span><b id="total">--</b></div>
+<div class="stat"><span>EARLY ALERTS</span><b class="green" id="earlyCount">--</b></div>
+<div class="stat"><span>AVOID / HOT</span><b class="red" id="avoidCount">--</b></div>
+</div>
+
+<div class="controls">
+<input id="search" placeholder="Search coin e.g. XRP">
+<select id="filter">
+<option value="ALL">All signals</option>
+<option value="EARLY">Early alerts</option>
+<option value="WATCH">Watchlist</option>
+<option value="AVOID">Avoid / already moving</option>
+</select>
+<button onclick="scan()">SCAN NOW</button>
+</div>
+
+<div class="status" id="status">Connecting to Binance public market data...</div>
+
+<div class="tablewrap">
+<table>
+<thead>
+<tr>
+<th>COIN</th>
+<th>PRICE</th>
+<th>5M</th>
+<th>15M</th>
+<th>24H</th>
+<th>VOLUME 24H</th>
+<th>BUY PRESSURE</th>
+<th>SCORE</th>
+<th>SIGNAL</th>
+</tr>
+</thead>
+<tbody id="rows">
+<tr><td colspan="9">Loading Binance market...</td></tr>
+</tbody>
+</table>
+</div>
+
+<div class="note">
+<b>How to read:</b><br>
+EARLY = unusual activity detected, price has not yet risen excessively.<br>
+WATCH = some activity is present, but confirmation is weaker.<br>
+AVOID = price has already moved sharply or conditions are risky.<br><br>
+The scanner first discovers all Binance Spot USDT pairs. For performance, it checks recent candles on up to 150 of the most liquid pairs. Signals are probability-based alerts, not guaranteed pumps or financial advice. This page does not place trades.
+</div>
+</main>
+
+<script>
+const API = "https://api.binance.com";
+let marketRows = [];
+let busy = false;
+
+const $ = id => document.getElementById(id);
+
+function fmt(n){
+ if(!Number.isFinite(n)) return "--";
+ if(n >= 1000000) return (n/1000000).toFixed(2)+"M";
+ if(n >= 1000) return (n/1000).toFixed(1)+"K";
+ return n.toFixed(2);
+}
+function price(n){
+ if(!Number.isFinite(n)) return "--";
+ if(n < 0.0001) return n.toFixed(8);
+ if(n < 1) return n.toFixed(6);
+ return n.toLocaleString("en-US",{maximumFractionDigits:5});
+}
+function pct(n){
+ return (n>=0?"+":"")+n.toFixed(2)+"%";
+}
+async function get(url){
+ const r = await fetch(API+url);
+ if(!r.ok) throw new Error("Binance API HTTP "+r.status);
+ return r.json();
+}
+async function pool(items, limit, fn){
+ let next=0;
+ const workers=Array.from({length:limit},async()=>{
+  while(next<items.length){
+   const i=next++;
+   try{await fn(items[i],i)}catch(e){}
+  }
+ });
+ await Promise.all(workers);
+}
+function calcReturn(candles, ago){
+ if(candles.length <= ago) return 0;
+ const old=Number(candles[candles.length-1-ago][4]);
+ const now=Number(candles[candles.length-1][4]);
+ return old ? (now/old-1)*100 : 0;
+}
+function analyze(candles){
+ const last=candles[candles.length-1];
+ const prev=candles[candles.length-2];
+ const volume=Number(last[5]);
+ const avg=candles.slice(-13,-1)
+  .reduce((s,c)=>s+Number(c[5]),0)/12;
+ const volumeSpike=avg>0?volume/avg:0;
+ const buy=Number(last[9]);
+ const buyRatio=volume>0?buy/volume:0;
+ const r5=calcReturn(candles,1);
+ const r15=calcReturn(candles,3);
+ const score=Math.max(0,Math.min(100,
+  25*Math.min(volumeSpike/3,1)+
+  25*Math.min(buyRatio/0.7,1)+
+  20*Math.min(Math.max(r5,0)/1.5,1)+
+  15*Math.min(Math.max(r15,0)/2.5,1)+
+  15*(volumeSpike>=2 && r5<2.5 ? 1 : 0)
+ ));
+ return {score,volumeSpike,buyRatio,r5,r15};
+}
+async function scan(){
+ if(busy)return;
+ busy=true;
+ $("status").textContent="Loading Binance Spot pairs...";
+ $("rows").innerHTML="<tr><td colspan='9'>Scanning...</td></tr>";
+ try{
+  const [info,tickers]=await Promise.all([
+   get("/api/v3/exchangeInfo"),
+   get("/api/v3/ticker/24hr")
+  ]);
+  const valid=new Set(info.symbols
+   .filter(s=>s.status==="TRADING" &&
+    s.quoteAsset==="USDT" &&
+    s.isSpotTradingAllowed &&
+    !/(UP|DOWN|BULL|BEAR|2L|2S|3L|3S)USDT$/.test(s.symbol))
+   .map(s=>s.symbol));
+  const all=tickers.filter(t=>valid.has(t.symbol));
+  $("total").textContent=all.length;
+  all.sort((a,b)=>Number(b.quoteVolume)-Number(a.quoteVolume));
+  const selected=all.slice(0,150);
+  const results=[];
+  let done=0;
+  $("status").textContent=
+   "Checking recent candles: 0 / "+selected.length+
+   " detailed pairs. All eligible USDT pairs discovered.";
+  await pool(selected,6,async t=>{
+   const candles=await get(
+    "/api/v3/klines?symbol="+t.symbol+"&interval=5m&limit=30"
+   );
+   const a=analyze(candles);
+   const change=Number(t.priceChangePercent);
+   let signal="WATCH";
+   if(change>=12 || a.r5>=3 || a.r15>=5) signal="AVOID";
+   else if(a.score>=65 && a.volumeSpike>=1.8 &&
+           a.buyRatio>=0.55 && a.r5<2.5) signal="EARLY";
+   results.push({
+    symbol:t.symbol,
+    price:Number(t.lastPrice),
+    change,
+    volume:Number(t.quoteVolume),
+    ...a,signal
+   });
+   done++;
+   $("status").textContent=
+    "Analyzing Binance candles: "+done+" / "+selected.length;
+  });
+  marketRows=results.sort((a,b)=>b.score-a.score);
+  render();
+  $("status").textContent=
+   "Updated: "+new Date().toLocaleTimeString()+
+   " · "+marketRows.length+" pairs analyzed in detail.";
+ }catch(e){
+  $("status").textContent="Connection error: "+e.message+
+   ". Please try again.";
+  $("rows").innerHTML="<tr><td colspan='9'>Could not load Binance data. Tap SCAN NOW to retry.</td></tr>";
+ }finally{
+  busy=false;
+ }
+}
+function render(){
+ const q=$("search").value.trim().toUpperCase();
+ const f=$("filter").value;
+ const early=marketRows.filter(x=>x.signal==="EARLY").length;
+ const avoid=marketRows.filter(x=>x.signal==="AVOID").length;
+ $("earlyCount").textContent=early;
+ $("avoidCount").textContent=avoid;
+ const list=marketRows.filter(x=>
+  x.symbol.includes(q) && (f==="ALL" || x.signal===f)
+ );
+ if(!list.length){
+  $("rows").innerHTML="<tr><td colspan='9'>No matching signals currently.</td></tr>";
+  return;
+ }
+ $("rows").innerHTML=list.map(x=>{
+  const c=x.change>=0?"green":"red";
+  const r=x.r5>=0?"green":"red";
+  const p=x.buyRatio>=0.55?"green":"yellow";
+  return `<tr>
+   <td><b>${x.symbol}</b></td>
+   <td>${price(x.price)}</td>
+   <td class="${r}">${pct(x.r5)}</td>
+   <td class="${x.r15>=0?"green":"red"}">${pct(x.r15)}</td>
+   <td class="${c}">${pct(x.change)}</td>
+   <td>$${fmt(x.volume)}</td>
+   <td class="${p}">${(x.buyRatio*100).toFixed(1)}%</td>
+   <td><b>${x.score.toFixed(0)}</b></td>
+   <td class="signal ${x.signal.toLowerCase()}">${x.signal}</td>
+  </tr>`;
+ }).join("");
+}
+$("search").addEventListener("input",render);
+$("filter").addEventListener("change",render);
+scan();
+setInterval(()=>{if(!busy)scan()},60000);
+</script>
+</body>
+</html>
